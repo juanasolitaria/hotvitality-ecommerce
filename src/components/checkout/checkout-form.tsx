@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ShoppingBag } from "lucide-react";
 import { toast } from "sonner";
 
 import { useCart } from "@/lib/cart-context";
 import { calculateShipping } from "@/lib/shipping";
+import { validateCheckoutDetails } from "@/lib/checkout-validation";
 import { createCheckoutSession } from "@/app/(storefront)/checkout/actions";
 import {
   AddressAutocomplete,
@@ -50,6 +51,11 @@ const FIELD_CLASS = "!bg-white text-black placeholder:text-white shadow-sm";
 // E.164 parsing, just enough to stop obviously-fake input like "asdf".
 const PHONE_PATTERN = "^[+]?[0-9()\\-\\s]{7,20}$";
 
+// Street address must contain a house/building number somewhere ("123
+// Main St", "PO Box 45") — same rule as checkout-validation.ts, here so
+// the browser's own bubble catches it before submit.
+const STREET_PATTERN = ".*\\d.*";
+
 export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
   const { items, subtotal } = useCart();
 
@@ -65,6 +71,19 @@ export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
   // createCheckoutSession (never trust that the client actually enforced it).
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Invisible native checkbox mirroring termsAccepted (see the Terms
+  // checkbox below) — gives an unchecked Terms box the browser's own
+  // validation bubble, same as every other field, but with our own
+  // message instead of the browser's default wording. An input with a
+  // non-empty custom validity message counts as invalid, so this alone
+  // blocks submit until the box is checked.
+  const termsInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    termsInputRef.current?.setCustomValidity(
+      termsAccepted ? "" : "Please accept the Terms and Conditions to continue."
+    );
+  }, [termsAccepted]);
 
   function updateAddress(field: keyof typeof BLANK_ADDRESS, value: string) {
     setAddress((prev) => ({ ...prev, [field]: value }));
@@ -87,6 +106,20 @@ export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+
+    // The browser's `required` attributes can't cover the Address field
+    // when Google's autocomplete widget is active (it isn't a real form
+    // input), so every field is checked here too — same rules the server
+    // re-checks in createCheckoutSession.
+    const detailsError = validateCheckoutDetails({
+      customerName: name,
+      customerEmail: email,
+      shippingAddress: address,
+    });
+    if (detailsError) {
+      toast.error(detailsError);
+      return;
+    }
 
     if (!termsAccepted) {
       toast.error("Please accept the Terms and Conditions to continue.");
@@ -197,11 +230,13 @@ export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor="line1">Address</Label>
+          <Label htmlFor="line1">Street address</Label>
           <AddressAutocomplete
             id="line1"
             className={FIELD_CLASS}
             required
+            pattern={STREET_PATTERN}
+            title="Enter your full street address, including the house or building number"
             value={address.line1}
             onChange={(value) => updateAddress("line1", value)}
             onSelect={handleAddressSelect}
@@ -240,11 +275,14 @@ export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="postalCode">Postal code</Label>
+            <Label htmlFor="postalCode">ZIP code</Label>
             <Input
               id="postalCode"
               className={FIELD_CLASS}
               required
+              inputMode="numeric"
+              pattern="\d{5}(-\d{4})?"
+              title="Enter a 5-digit ZIP code"
               value={address.postalCode}
               onChange={(e) => updateAddress("postalCode", e.target.value)}
             />
@@ -308,12 +346,28 @@ export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
           </div>
 
           <div className="mt-4 flex items-start gap-2.5">
-            <Checkbox
-              id="termsAccepted"
-              checked={termsAccepted}
-              onCheckedChange={setTermsAccepted}
-              className="mt-0.5"
-            />
+            <span className="relative mt-0.5 shrink-0">
+              <Checkbox
+                id="termsAccepted"
+                checked={termsAccepted}
+                onCheckedChange={setTermsAccepted}
+              />
+              {/* The styled Checkbox above isn't a native form field, so
+                  the browser can't validate it. This invisible native one
+                  sits right on top of it, stays in sync with it, and is
+                  what the browser actually checks (and anchors its "Please
+                  accept the Terms..." bubble to) on submit — see
+                  termsInputRef above. */}
+              <input
+                ref={termsInputRef}
+                type="checkbox"
+                aria-hidden="true"
+                tabIndex={-1}
+                checked={termsAccepted}
+                onChange={(e) => setTermsAccepted(e.target.checked)}
+                className="pointer-events-none absolute inset-0 size-full opacity-0"
+              />
+            </span>
             {/* `block` overrides Label's own `flex` base style — with
                 multiple children (this plain text plus the embedded
                 links), flex would lay each one out as its own column

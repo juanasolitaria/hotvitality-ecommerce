@@ -20,6 +20,10 @@ interface AddressAutocompleteProps {
   onSelect: (address: ParsedAddress) => void;
   className?: string;
   required?: boolean;
+  /** Native `pattern` check, same as on a normal <input>. */
+  pattern?: string;
+  /** Message the browser shows when `pattern` doesn't match. */
+  title?: string;
 }
 
 // The Maps JS API script only needs to load once per page, even across
@@ -151,6 +155,8 @@ export function AddressAutocomplete({
   onSelect,
   className,
   required,
+  pattern,
+  title,
 }: AddressAutocompleteProps) {
   const apiKey = process.env.NEXT_PUBLIC_GOOGLE_PLACES_API_KEY;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -216,9 +222,16 @@ export function AddressAutocomplete({
         // text too, not just picked suggestions — the input lives in this
         // element's shadow DOM, so we listen on the host for the bubbled
         // native `input` event instead of controlling its value directly.
+        // `event.target` can't be used for this: once the event crosses
+        // out of the shadow root, the browser "retargets" it to the host
+        // element (the widget itself, which has no typed text on it), so
+        // typed-but-not-picked addresses were being saved as empty.
+        // composedPath()[0] is the real <input> inside the shadow root.
         element.addEventListener("input", (event) => {
-          const target = event.target as HTMLInputElement | null;
-          if (target) onChangeRef.current(target.value);
+          const realInput = event.composedPath()[0] as HTMLInputElement | undefined;
+          if (realInput && typeof realInput.value === "string") {
+            onChangeRef.current(realInput.value);
+          }
         });
       })
       .catch((error) => {
@@ -237,29 +250,65 @@ export function AddressAutocomplete({
         id={id}
         className={className}
         required={required}
+        pattern={pattern}
+        title={title}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
     );
   }
 
+  // Writes text into the visible input inside Google's widget (its shadow
+  // root is forced open, see patchAutocompleteShadowOpen above).
+  function setWidgetText(text: string) {
+    const shadowInput = containerRef.current
+      ?.querySelector("gmp-place-autocomplete")
+      ?.shadowRoot?.querySelector("input");
+    if (shadowInput) shadowInput.value = text;
+  }
+
   return (
-    <div
-      ref={containerRef}
-      id={id}
-      className={cn(
-        // Same box classes as ui/input.tsx's <Input>, so this container —
-        // not anything inside Google's shadow DOM — is what actually
-        // draws the border/background/radius/focus ring every other
-        // field has. (This was the real bug behind the ugly square black
-        // border: this div was only ever getting FIELD_CLASS's *extra*
-        // overrides from checkout-form.tsx, never Input's own base
-        // classes it was meant to layer on top of.) `focus-within`
-        // instead of `focus-visible` since the actual <input> that gets
-        // focused lives inside the shadow root, not on this div itself.
-        "address-autocomplete flex h-8 w-full min-w-0 items-center rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 md:text-sm",
-        className
-      )}
-    />
+    <div className="relative">
+      <div
+        ref={containerRef}
+        id={id}
+        className={cn(
+          // Same box classes as ui/input.tsx's <Input>, so this container —
+          // not anything inside Google's shadow DOM — is what actually
+          // draws the border/background/radius/focus ring every other
+          // field has. (This was the real bug behind the ugly square black
+          // border: this div was only ever getting FIELD_CLASS's *extra*
+          // overrides from checkout-form.tsx, never Input's own base
+          // classes it was meant to layer on top of.) `focus-within`
+          // instead of `focus-visible` since the actual <input> that gets
+          // focused lives inside the shadow root, not on this div itself.
+          "address-autocomplete flex h-8 w-full min-w-0 items-center rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 md:text-sm",
+          className
+        )}
+      />
+      {/* Google's widget isn't a real form field, so the browser's own
+          "Please fill out this field" bubble never fired for it — the form
+          happily submitted with an empty street address. This invisible
+          <input> sits right on top of the widget holding the same value,
+          purely so the browser's native `required`/`pattern` checks (and
+          their bubble) work exactly like every other field on the form.
+          Not `readOnly` on purpose: read-only inputs are skipped by
+          browser validation entirely. If it ever gets focus (the browser
+          focuses it when showing the bubble) and the customer types, the
+          text is passed through to our state and to the visible widget. */}
+      <input
+        aria-hidden="true"
+        tabIndex={-1}
+        required={required}
+        pattern={pattern}
+        title={title}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setWidgetText(e.target.value);
+        }}
+        className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+      />
+    </div>
   );
 }

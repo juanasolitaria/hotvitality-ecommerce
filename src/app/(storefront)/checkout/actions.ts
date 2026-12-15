@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 import { stripe } from "@/lib/stripe";
 import { calculateShipping } from "@/lib/shipping";
 import { checkIpRateLimit, getClientIp } from "@/lib/rate-limit";
+import { validateCheckoutDetails } from "@/lib/checkout-validation";
 import type { ShippingAddress } from "@/lib/types";
 
 // Postgres re-checks the `orders_select_own_or_admin` policy against a
@@ -54,6 +55,15 @@ async function createPendingOrder(input: CheckoutInput) {
 
   if (input.items.length === 0) {
     throw new Error("Your cart is empty.");
+  }
+
+  // Every contact/shipping field is required — orders were coming in
+  // with an empty street address, since the form's checks alone can be
+  // skipped (see checkout-validation.ts). Re-checked here so an order
+  // without a full shippable address never gets created at all.
+  const detailsError = validateCheckoutDetails(input);
+  if (detailsError) {
+    throw new Error(detailsError);
   }
 
   // The checkout form's Country field is fixed to "United States" and
@@ -147,9 +157,19 @@ async function createPendingOrder(input: CheckoutInput) {
     .from("orders")
     .insert({
       user_id: user?.id ?? null,
-      customer_name: input.customerName,
-      customer_email: input.customerEmail,
-      shipping_address: input.shippingAddress,
+      customer_name: input.customerName.trim(),
+      customer_email: input.customerEmail.trim(),
+      // Saved trimmed, so the admin order page / PirateShip copy buttons
+      // don't pick up stray leading/trailing spaces.
+      shipping_address: {
+        line1: input.shippingAddress.line1.trim(),
+        line2: input.shippingAddress.line2?.trim() ?? "",
+        city: input.shippingAddress.city.trim(),
+        state: input.shippingAddress.state.trim(),
+        postalCode: input.shippingAddress.postalCode.trim(),
+        country: input.shippingAddress.country.trim(),
+        phone: input.shippingAddress.phone.trim(),
+      },
       subtotal,
       total,
       sms_marketing_consent: input.smsMarketingConsent,
