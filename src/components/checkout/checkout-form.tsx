@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ShoppingBag } from "lucide-react";
 import { toast } from "sonner";
@@ -72,18 +72,23 @@ export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  // Invisible native checkbox mirroring termsAccepted (see the Terms
-  // checkbox below) — gives an unchecked Terms box the browser's own
-  // validation bubble, same as every other field, but with our own
-  // message instead of the browser's default wording. An input with a
-  // non-empty custom validity message counts as invalid, so this alone
-  // blocks submit until the box is checked.
-  const termsInputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    termsInputRef.current?.setCustomValidity(
+  // Ref callback for the invisible native checkbox mirroring termsAccepted
+  // (see the Terms checkbox below) — gives an unchecked Terms box the
+  // browser's own validation bubble, same as every other field, but with
+  // our own message instead of the browser's default wording. An input
+  // with a non-empty custom validity message counts as invalid, so this
+  // alone blocks submit until the box is checked.
+  //
+  // A ref callback (re-run on every render) instead of a useEffect on
+  // purpose: the form only renders once the cart has loaded from
+  // localStorage, a moment AFTER this component first mounts — an effect
+  // keyed on termsAccepted ran while the checkbox didn't exist yet and
+  // never ran again, so the box was never marked invalid at all.
+  function syncTermsValidity(input: HTMLInputElement | null) {
+    input?.setCustomValidity(
       termsAccepted ? "" : "Please accept the Terms and Conditions to continue."
     );
-  }, [termsAccepted]);
+  }
 
   function updateAddress(field: keyof typeof BLANK_ADDRESS, value: string) {
     setAddress((prev) => ({ ...prev, [field]: value }));
@@ -357,9 +362,9 @@ export function CheckoutForm({ initialName, initialEmail }: CheckoutFormProps) {
                   sits right on top of it, stays in sync with it, and is
                   what the browser actually checks (and anchors its "Please
                   accept the Terms..." bubble to) on submit — see
-                  termsInputRef above. */}
+                  syncTermsValidity above. */}
               <input
-                ref={termsInputRef}
+                ref={syncTermsValidity}
                 type="checkbox"
                 aria-hidden="true"
                 tabIndex={-1}
